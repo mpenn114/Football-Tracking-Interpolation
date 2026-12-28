@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "football-tracking-interpolation"
+version = "0.1.0"
+description = "Estimate the positions of off-camera players in StatsBomb 360 data."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=2.1.3",
+    "pandas>=2.2.3",
+    "matplotlib>=3.9.2",
+    "tqdm>=4.67.1",
+    "scipy>=1.15.3",
+    "statsmodels>=0.14.5",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff", "nbclient", "nbformat", "ipykernel", "joblib>=1.5.2"]
+
+# Every file under the package directory, including data/arma_params.json, goes into the wheel.
+[tool.hatch.build.targets.wheel]
+packages = ["src/football_tracking_interpolation"]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["tests/legacy"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: long-running equivalence tests"]
