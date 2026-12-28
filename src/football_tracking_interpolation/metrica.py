@@ -11,7 +11,7 @@ from os import PathLike
 import numpy as np
 import pandas as pd
 
-from .tracker import Observation
+from .tracker import PITCH, Observation
 
 
 @dataclass
@@ -32,50 +32,25 @@ class TrackingData:
 def load_tracking(
     path: str | PathLike[str], half: int = 1
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Read one team's raw tracking CSV.
+    """Read one half of one team's raw tracking CSV.
 
     Returns ``(outfielders, keepers, ball)`` with shapes ``(N, 20)``,
-    ``(N, 2)`` and ``(N, 2)``. The first returned row is all zeros and the
-    final row of the half is absent.
+    ``(N, 2)`` and ``(N, 2)``. The ball stays at its last known location
+    while it is missing from the data.
     """
-    # The default chunked type inference must be kept: it leaves ``Period`` as
-    # strings in the first chunk, which the comparison below therefore misses.
-    data = pd.read_csv(path).to_numpy()[3:]
-    players = np.zeros((len(data), 22))
-    ball = np.zeros((len(data), 2))
-    count = 0
-    last_ball = np.array([0.5, 0.5])
-    ball_column = data.shape[1] - 2
+    # Three header rows, then: period, frame, time, x/y per squad player, ball x/y.
+    data = pd.read_csv(path, skiprows=3, header=None).to_numpy(dtype=float)
+    data = data[data[:, 0] == half]
 
-    for datum in data:
-        if datum[0] == 3 - half:
-            continue
-        # Incremented before writing, so row 0 stays zero and the last row is cut.
-        count += 1
+    # Substitutes have empty columns while off the pitch: take the 11 players on it.
+    squad = data[:, 3:-2]
+    on_pitch = np.argsort(np.isnan(squad), axis=1, kind="stable")[:, :22]
+    players = np.nan_to_num(np.take_along_axis(squad, on_pitch, axis=1))
+    ball = pd.DataFrame(data[:, -2:]).ffill().fillna(0.5).to_numpy(copy=True)
 
-        filled = 0
-        for m in range(3, ball_column):
-            if datum[m] == datum[m]:  # not NaN
-                players[count, filled] = datum[m]
-                filled += 1
-                if filled == 22:
-                    break
-
-        for axis in range(2):
-            value = datum[ball_column + axis]
-            if value == value:
-                ball[count, axis] = value
-                last_ball[axis] = value
-            else:
-                ball[count, axis] = last_ball[axis]
-
-    players[:, 0::2] *= 120
-    players[:, 1::2] *= 80
-    ball[:, 0] *= 120
-    ball[:, 1] *= 80
-    players = players[:count]
-    ball = ball[:count]
-
+    players[:, 0::2] *= PITCH[0]
+    players[:, 1::2] *= PITCH[1]
+    ball *= PITCH
     return players[:, 2:], players[:, :2], ball
 
 

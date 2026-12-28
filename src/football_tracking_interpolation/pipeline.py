@@ -1,6 +1,7 @@
 """End-to-end processing of StatsBomb 360 matches."""
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -10,42 +11,47 @@ from tqdm import tqdm
 
 from .models import load_models
 from .smoothing import interpolate_tracks
-from .statsbomb import Match, frame_event, frame_positions, load_match, observe
-from .tracker import PITCH, team_side, track
+from .statsbomb import (
+    Match,
+    frame_event,
+    frame_positions,
+    frames_in_play,
+    load_match,
+    observe,
+    reference_team,
+)
+from .tracker import PITCH, Observation, track
 
 Models = tuple[ARIMAResults, ARIMAResults]
 
 
-def _reference_team(match: Match) -> str:
-    return frame_event(match, match.frames[0])["team"]["name"]
+def ball_path(observations: Sequence[Observation]) -> np.ndarray:
+    """Return the smoothed ball location in each frame of a period, shape ``(T, 2)``.
 
-
-def _period_frames(match: Match, period: int) -> list[dict]:
-    return [f for f in match.frames if frame_event(match, f)["period"] == period]
-
-
-def ball_path(match: Match, period: int, reference_team: str) -> np.ndarray:
-    """Return the smoothed ball location for each second of a period.
-
-    The actor's location stands in for the ball. The result is indexed by second,
-    although the tracker reads it by frame number.
+    ``observations`` must be in time order. The actor's location stands in for the
+    ball. Smoothing is done on a regular one-second grid, which is then read at the
+    time of each frame.
     """
-    times: list[float] = []
+    times: list[float] = []  # distinct times, with the ball location at each
     locations: list[np.ndarray] = []
-    for frame in _period_frames(match, period):
-        observation = observe(match, frame, reference_team, None)
+    for observation in observations:
         if times and observation.time == times[-1]:
             continue
-        locations.append(observation.ball[0] if len(observation.ball) else locations[-1])
+        if len(observation.ball):
+            locations.append(observation.ball[0])
+        elif locations:
+            locations.append(locations[-1])
+        else:
+            continue
         times.append(observation.time)
+    if not locations:
+        raise ValueError("No ball locations in this period")
 
-    seconds = np.arange(int(np.max(times)))
-    stacked = np.array(locations)
-    path = np.zeros((len(seconds), 2))
-    for axis in range(2):
-        path[:, axis] = np.interp(seconds, times, stacked[:, axis])
-    # A scalar sigma smooths across the x/y axis as well as along time.
-    return gaussian_filter(path, sigma=4)
+    seconds = np.arange(int(times[0]), int(times[-1]) + 1)
+    path = np.column_stack([np.interp(seconds, times, axis) for axis in np.array(locations).T])
+    path = gaussian_filter(path, sigma=(4, 0))  # along time only
+    frame_times = [observation.time for observation in observations]
+    return np.column_stack([np.interp(frame_times, seconds, axis) for axis in path.T])
 
 
 def process_period(
@@ -54,30 +60,37 @@ def process_period(
     """Estimate all players' positions in one period.
 
     Returns:
-        ``(positions, visible)`` with shapes ``(T, 22, 2)`` and ``(T, 22)``.
+        ``(positions, visible)`` with shapes ``(T, 22, 2)`` and ``(T, 22)``, in the
+        order of ``frames_in_play(match, period)``.
     """
-    reference_team = _reference_team(match)
-    ball = ball_path(match, period, reference_team)
+    team = reference_team(match)
+    observations = [observe(match, frame, team) for frame in frames_in_play(match, period)]
+    # A few events, such as some at the end of a period, are recorded out of time order.
+    order = np.argsort([observation.time for observation in observations], kind="stable")
+    observations = [observations[i] for i in order]
 
-    observations = []
-    side = None
-    for frame in _period_frames(match, period):
-        observations.append(observe(match, frame, reference_team, side))
-        if side is None:
-            side = team_side(observations[0].team)
-
-    tracks = track(observations, ball, models, progress=progress)
-    return interpolate_tracks(tracks), tracks.visible
+    tracks = track(
+        observations, ball_path(observations), models, sides=("low", "high"), progress=progress
+    )
+    original_order = np.argsort(order)
+    return interpolate_tracks(tracks)[original_order], tracks.visible[original_order]
 
 
 def process_match(
     match: Match, models: Models, progress: bool = False
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Process periods 1 and 2, plus extra time if frames remain after them."""
-    results = [process_period(match, period, models, progress) for period in (1, 2)]
-    if len(match.frames) > sum(len(positions) for positions, _ in results):
-        results += [process_period(match, period, models, progress) for period in (3, 4)]
-    positions, visible = (np.concatenate(arrays) for arrays in zip(*results, strict=True))
+    """Estimate all players' positions in every period except a penalty shoot-out.
+
+    Returns:
+        ``(positions, visible)`` with shapes ``(T, 22, 2)`` and ``(T, 22)``, in the
+        order of ``frames_in_play(match)``.
+    """
+    periods = np.array([frame_event(match, frame)["period"] for frame in frames_in_play(match)])
+    positions = np.zeros((len(periods), 22, 2))
+    visible = np.zeros((len(periods), 22))
+    for period in np.unique(periods):
+        rows = periods == period
+        positions[rows], visible[rows] = process_period(match, period, models, progress)
     return positions, visible
 
 
@@ -134,12 +147,12 @@ def _hidden_players(
 def build_output(match: Match, positions: np.ndarray, visible: np.ndarray) -> list[dict]:
     """Return the match's 360 frames with the unseen players added.
 
-    Frames follow ``match.frames`` order and are paired with ``positions`` by
-    index; any beyond ``len(positions)`` are dropped.
+    ``positions`` and ``visible`` are those returned by :func:`process_match`.
+    Penalty shoot-out frames are left out.
     """
     output = []
     for frame, frame_locations, frame_visible in zip(
-        match.frames, positions, visible, strict=False
+        frames_in_play(match), positions, visible, strict=True
     ):
         slot, shifted = _locate_actor(frame, frame_locations)
         seen = [{**player, "visible": True} for player in frame["freeze_frame"]]

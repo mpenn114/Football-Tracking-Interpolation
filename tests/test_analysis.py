@@ -41,6 +41,6 @@ def test_load_errors_trims_and_concatenates(tmp_path):
     assert loaded[0, 0] == 600
 
 
-def test_published_headline_error():
+def test_saved_headline_error():
     errors = load_errors(ROOT / "results" / "errors")
-    assert mean_error(errors) == pytest.approx(7.3345830457036465, rel=1e-12)
+    assert mean_error(errors) == pytest.approx(7.206776084447096, rel=1e-12)

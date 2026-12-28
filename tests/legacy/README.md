@@ -1,3 +1,4 @@
-Frozen legacy code (commit 812af04), used only as a test oracle. Do not edit or lint.
-`Helper_Functions.py`, `statsbomb_processing.py` and `cells/` are verbatim; the models are injected.
-`metrica_evaluation.py` executes the notebook cells in a fresh namespace.
+# Original (v1) code, used as a test reference
+
+`Helper_Functions.py`, `statsbomb_processing.py` and `cells/` are verbatim copies from commit 812af04. Do not edit them.
+`fixes.py` lists every v2 bug fix as a small edit to that code. The tests require the package to equal original + fixes exactly.

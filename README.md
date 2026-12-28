@@ -6,13 +6,22 @@ StatsBomb 360 freeze frames only contain the players visible on the broadcast. T
 tracks players between frames using pre-fitted ARMAX models for their x and y coordinates,
 and adds an estimated position for everyone who is off camera.
 
+## Explore a match without writing code
+
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/mpenn114/Football-Tracking-Interpolation/blob/v2.0.0/Explore_a_Match.ipynb)
+
+`Explore_a_Match.ipynb` lets you pick a match from StatsBomb's open data, look through it with
+the off-camera players filled in, and save the positions as a spreadsheet. The button above runs
+it in a browser with nothing to install (it needs a Google account).
+
 ## Install
 
 Python 3.11 or newer. From the repository root:
 
 ```bash
-pip install -e .          # package only
-pip install -e ".[dev]"   # plus tests, linting and notebook tools
+pip install -e .              # package only
+pip install -e ".[notebook]"  # plus what the notebooks need
+pip install -e ".[dev]"       # plus tests and linting
 ```
 
 ## Usage
@@ -37,8 +46,8 @@ Each processed match is written to `Outputs/<match_id>.json`, in the 360 format 
 
 ### Notebook
 
-Open `Football_Tracking_Interpolation.ipynb` from the repository root. It processes the
-bundled test match; set `DATA_DIR = "open-data/data"` to process your own data.
+`Football_Tracking_Interpolation.ipynb` processes a directory of matches. It uses the bundled
+test match by default; set `DATA_DIR = "open-data/data"` to process your own data.
 
 ### Command line
 
@@ -62,59 +71,68 @@ and should not be treated as exact measurements of player positions. In particul
 
 - Off-camera movements are difficult to predict, so this data is not a reliable source for,
   for example, categorising runs that are not captured on screen.
+- Estimates occasionally fall slightly outside the pitch.
 - Predictions are less accurate for players who spend a lot of time off camera. This is
   particularly true for goalkeepers.
 
-## Reproducing the evaluation
+## Accuracy
 
-The accuracy figures come from
-[Metrica Sports sample data](https://github.com/metrica-sports/sample-data), game 1, with a
-simulated camera that only sees players near the ball. Download
+On [Metrica's sample game 1](https://github.com/metrica-sports/sample-data), with a simulated
+camera that sees players within 30 m of the ball, for off-camera outfielders at each one-second
+step:
+
+| | Mean error | Within 5 m | Within 10 m |
+|---|---|---|---|
+| Model | 7.2 m | 47% | 74% |
+| Without the velocity correction | 8.9 m | 40% | 65% |
+| Holding the last seen position | 16.9 m | 18% | 36% |
+
+**Expect larger errors on StatsBomb data**, whose frames are irregular and further apart.
+Hiding players more than 20 units from the ball in two matches (`scripts/statsbomb_holdout.py`)
+gave a mean error of about 14, with 46% within 10. That is a harsher test than the real camera,
+but closer to actual use.
+
+To regenerate everything in `results/`, download
 `Sample_Game_1_RawTrackingData_Home_Team.csv` and
-`Sample_Game_1_RawTrackingData_Away_Team.csv`, then run both halves:
+`Sample_Game_1_RawTrackingData_Away_Team.csv` from
+[Metrica's sample data](https://github.com/metrica-sports/sample-data), then run:
 
 ```bash
-for half in 1 2; do
-  python -m football_tracking_interpolation evaluate \
-    --home Sample_Game_1_RawTrackingData_Home_Team.csv \
-    --away Sample_Game_1_RawTrackingData_Away_Team.csv \
-    --half $half --output-dir Outputs/errors
-done
+python scripts/update_results.py HOME_CSV AWAY_CSV
 ```
 
-This saves squared-error arrays, which `football_tracking_interpolation.analysis` loads and
-plots. The arrays for the default settings are stored in `results/errors/`.
-`results/figures/` holds example frames at the 25th, 50th, 75th and 95th percentiles of error.
+`python -m football_tracking_interpolation evaluate` scores a single half.
 
-## Known quirks
+## Changes in version 2
 
-The package deliberately reproduces the original code's behaviour, including these oddities.
-Changing any of them would change the results.
+Version 2 fixes bugs in the original code, so its estimates differ from version 1.
 
-- **First frame.** The average position used to set up a team ignores the last detected
-  player, and unseen players are placed using that player's index. In the Metrica evaluation,
-  the last detected player's slot is overwritten with a placeholder but still marked visible.
-- **Ball timing.** For StatsBomb data the ball path has one point per second of play, but the
-  prediction step looks it up by frame number.
-- **Ball smoothing.** The Gaussian filter runs across the x/y axis as well as along time, so
-  the smoothed ball x and y coordinates are partly blended together.
-- **Extra time.** Match time assumes every period starts 45 minutes after the previous one.
-  The second half of extra time therefore gets negative times, an empty ball path and no model
-  forecasts: players are matched against their last known position instead.
-- **Loading Metrica data.** The first loaded row is all zeros and the last row of each half
-  is lost. The half filter also depends on how `pandas.read_csv` infers column types: the
-  first 16,381 rows of sample game 1 (about 11 minutes of the first half) have text period
-  labels, are not filtered out, and are included in the published second-half errors.
-- **Static benchmark.** The "out-of-phase" static errors (`*_O_static.npy`) are actually
-  calculated in phase.
+- **Metrica evaluation:** first-half frames no longer leak into the second half, the first row is
+  no longer blank, and the "between steps" static benchmark is computed between steps.
+- **Ball position:** x and y are no longer blended together by the smoothing, and the model now
+  reads the ball at the time of each StatsBomb frame. One event recorded out of order no longer
+  corrupts the ball position for the whole period.
+- **Extra time:** its second half is timed correctly, so it gets model forecasts.
+- **Goalkeepers:** the end each team defends is taken from the data. A wrong guess from the first
+  frame could discard a goalkeeper for a whole half.
+- **First frame:** every visible player is used, and unseen players are spread out evenly.
+- **Penalties:** matches that go straight to a shoot-out no longer crash.
+
+On Metrica, mean error went from 7.33 m to 7.21 m. Part of that is the removal of the leaked
+rows; on the same second-half footage it went from 6.68 m to 6.62 m, and in the first half from
+7.82 m to 7.77 m. In the StatsBomb test above, versions 1 and 2 are level overall (13.6 each):
+fixing the out-of-order events helps, but reading the ball at the right time makes that test
+slightly worse. The likely reason is that the model was trained on one-second steps, while
+StatsBomb frames are irregular.
 
 ## Repository layout
 
 ```
-Football_Tracking_Interpolation.ipynb   short walkthrough
+Explore_a_Match.ipynb                   browse one match, no coding needed
+Football_Tracking_Interpolation.ipynb   process a directory of matches
 src/football_tracking_interpolation/    the package
 tests/                                  tests, sample data and the original code (tests/legacy)
-scripts/export_params.py                refit the pickled models and export their parameters
+scripts/                                regenerate the results and the model parameters
 models/                                 the original pickled ARMAX models
 results/                                saved errors and example figures
 ```
@@ -128,8 +146,8 @@ pytest -m "not slow"
 pytest -m slow
 ```
 
-The numerical results are tested against a frozen copy of the original code in
-`tests/legacy/`. CI runs the linting, the tests and the notebook.
+The tests hold the original code in `tests/legacy/`, along with a list of every version 2 fix as
+a small edit to it, and require the package to match the two combined exactly.
 
 The package loads model parameters from `data/arma_params.json`, not from the pickles.
 To regenerate that file, run `python scripts/export_params.py` with the `dev` extra installed.

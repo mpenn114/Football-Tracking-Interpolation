@@ -1,10 +1,9 @@
-"""The package must reproduce Neat_Code_1H/2H.ipynb bit for bit."""
+"""The package must equal the original Metrica notebook plus the listed fixes, bit for bit."""
 
 import metrica_evaluation as legacy
 import numpy as np
 import pytest
 import synthetic
-from Helper_Functions import Load_Test_Data
 
 from football_tracking_interpolation import evaluation
 from football_tracking_interpolation.analysis import steps_since_visible
@@ -40,7 +39,7 @@ def old(half, csv_dir, legacy_models, tmp_path_factory):
         (directory / name).symlink_to(csv_dir / name)
     with pytest.MonkeyPatch.context() as patch:
         patch.chdir(directory)
-        namespace = legacy.run(f"{half}H", *legacy_models)
+        namespace = legacy.run(half, *legacy_models)
     return namespace, directory
 
 
@@ -54,21 +53,21 @@ def new(half, data, models, tmp_path_factory):
     """One ``evaluate_half`` run, keeping the tracks it computed."""
     directory = tmp_path_factory.mktemp(f"new{half}H")
     captured = []
-    original = evaluation.track_half
+    original = evaluation.track_data
 
-    def track_half(*args, **kwargs):
+    def track_data(*args, **kwargs):
         captured.append(original(*args, **kwargs))
         return captured[-1]
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(evaluation, "track_half", track_half)
+        patch.setattr(evaluation, "track_data", track_data)
         evaluation.evaluate_half(data, half, models, directory)
     return captured[0], directory
 
 
 @pytest.mark.parametrize("name", (HOME, AWAY))
 def test_load_tracking(name, half, csv_dir):
-    expected = Load_Test_Data(csv_dir / name, half)
+    expected = legacy.loader()(csv_dir / name, half)
     for actual, wanted in zip(load_tracking(csv_dir / name, half), expected, strict=True):
         same(actual, wanted)
     assert len(expected[0]) > 25 * 100
@@ -108,30 +107,24 @@ def test_smoothing(old, new):
 def test_all_error_arrays(half, old, new):
     names = sorted(path.name for path in old[1].glob("*.npy"))
     assert len(names) == 28
-    assert sorted(path.name for path in new[1].glob("*.npy")) == names
-    for name in names:
-        same(np.load(new[1] / name), np.load(old[1] / name), name)
+    renamed = [name.replace("1H", f"{half}H") for name in names]
+    assert sorted(path.name for path in new[1].glob("*.npy")) == renamed
+    for name, new_name in zip(names, renamed, strict=True):
+        same(np.load(new[1] / new_name), np.load(old[1] / name), name)
     assert np.any(np.load(new[1] / f"{half}H.npy"))
 
 
-def test_steps_since_visible_matches_notebook(csv_dir, legacy_models, old, half):
-    if half == 2:
-        pytest.skip("the notebook only defines this calculation for the first half")
+def test_steps_since_visible_matches_notebook(old):
     namespace = dict(old[0])
-    legacy.run_cell(namespace, "1H", 22)
+    legacy.run_cell(namespace, 22)
     same(steps_since_visible(namespace["visible"])[:, :20], namespace["times"][:, :20])
 
 
 def test_predictions_identical(half, old, models):
-    """Forecasts themselves must match, including the second half's ball check."""
-    namespace = old[0]
     gen = np.random.default_rng(half)
     positions = 40 + np.cumsum(gen.normal(0, 1, (120, 22, 2)), axis=0)
     last_seen = np.repeat(np.arange(120.0)[:, None], 22, axis=1)
     last_seen[-10:] = last_seen[-11]
     ball = 40 + np.cumsum(gen.normal(0, 1, (130, 2)), axis=0)
-    if half == 2:  # the first-half notebook would crash on a constant column
-        ball[:, 1] = np.where(np.arange(130) < 105, 30.0, 31.0)  # two distinct values
-    expected = namespace["Predict"](positions, last_seen.copy(), 120, ball)
-    actual = predict(positions, last_seen.copy(), 120, ball, models, 3 if half == 2 else 0)
-    np.testing.assert_array_equal(actual, expected, strict=True)
+    expected = old[0]["Predict"](positions, last_seen.copy(), 120, ball)
+    same(predict(positions, last_seen.copy(), 120, ball, models), expected)

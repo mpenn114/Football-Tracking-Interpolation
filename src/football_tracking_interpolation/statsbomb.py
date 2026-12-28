@@ -9,6 +9,9 @@ import numpy as np
 
 from .tracker import PITCH, Observation
 
+# Minute at which each period nominally starts (two halves, extra time, penalties).
+PERIOD_START = {1: 0, 2: 45, 3: 90, 4: 105, 5: 120}
+
 
 class Match(NamedTuple):
     """The 360 frames and events of one match."""
@@ -78,9 +81,20 @@ def frame_positions(
     return locations, teammates, keepers, actors
 
 
+def frames_in_play(match: Match, period: int | None = None) -> list[dict]:
+    """Return the frames of one period, or of all periods except a penalty shoot-out."""
+    periods = (1, 2, 3, 4) if period is None else (period,)
+    return [frame for frame in match.frames if frame_event(match, frame)["period"] in periods]
+
+
 def frame_event(match: Match, frame: dict) -> dict:
     """Return the event a 360 frame belongs to."""
     return match.events[match.event_index[frame["event_uuid"]]]
+
+
+def reference_team(match: Match) -> str:
+    """Return the name of the team whose attacking direction positions are given in."""
+    return frame_event(match, match.frames[0])["team"]["name"]
 
 
 def _mirror(locations: np.ndarray) -> None:
@@ -89,25 +103,23 @@ def _mirror(locations: np.ndarray) -> None:
         locations[:, axis] = size - locations[:, axis]
 
 
-def _filter_keeper(keeper: np.ndarray, side: str | None) -> np.ndarray:
-    """Drop a keeper at the wrong end of the pitch, or an ambiguous set of keepers."""
-    if len(keeper) > 0:
-        wrong_end = (side == "low" and keeper[0, 0] > 80) or (side == "high" and keeper[0, 0] < 40)
-        # Exactly 2 or 3 detections are ignored.
-        if wrong_end or keeper.shape in ((2, 2), (3, 2)):
-            return np.empty((0, 2))
-    return keeper.reshape((-1, 2))
+def _filter_keeper(keeper: np.ndarray, end: int) -> np.ndarray:
+    """Drop a keeper far from their own goal at x = ``end``, or an ambiguous set of keepers."""
+    if len(keeper) != 1 or abs(keeper[0, 0] - end) > 80:
+        return np.empty((0, 2))
+    return keeper
 
 
-def observe(match: Match, frame: dict, reference_team: str, side: str | None) -> Observation:
-    """Split a frame into teams, oriented as seen by ``reference_team``.
+def observe(match: Match, frame: dict, reference_team: str) -> Observation:
+    """Split a frame into teams, oriented so that ``reference_team`` attacks towards high x.
+
+    StatsBomb coordinates have the team in possession of the event attacking that way
+    in every period, so the reference team's keeper is always near x = 0.
 
     Args:
         match: The match containing the frame.
         frame: A 360 frame.
-        reference_team: Name of the team whose attacking direction is kept.
-        side: End occupied by the reference team, used to reject implausible
-            keepers; ``None`` disables the check.
+        reference_team: Name of the team whose attacking direction is used.
     """
     locations, teammates, keepers, actors = frame_positions(frame)
     event = frame_event(match, frame)
@@ -133,13 +145,12 @@ def observe(match: Match, frame: dict, reference_team: str, side: str | None) ->
         for group in (team, opponents, team_keeper, opponent_keeper, ball):
             _mirror(group)
 
-    opponent_side = {"low": "high", "high": "low", None: None}[side]
-    time = 60 * event["minute"] + event["second"] - 45 * 60 * (event["period"] - 1)
+    time = 60 * (event["minute"] - PERIOD_START[event["period"]]) + event["second"]
     return Observation(
         team,
-        _filter_keeper(team_keeper, side),
+        _filter_keeper(team_keeper, 0),
         opponents,
-        _filter_keeper(opponent_keeper, opponent_side),
+        _filter_keeper(opponent_keeper, PITCH[0]),
         ball,
         time,
     )

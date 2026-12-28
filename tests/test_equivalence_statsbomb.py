@@ -1,17 +1,23 @@
-"""The package must reproduce Statsbomb_Processing.ipynb bit for bit."""
+"""The package must equal the original StatsBomb notebook plus the listed fixes, bit for bit."""
 
-import json
-import os
 import shutil
+import types
+from pathlib import Path
 
+import fixes
 import numpy as np
 import pytest
 import statsbomb_processing as legacy
 import synthetic
 from conftest import TESTS
 
-from football_tracking_interpolation import pipeline
-from football_tracking_interpolation.statsbomb import load_match
+from football_tracking_interpolation.pipeline import process_file, process_match, process_period
+from football_tracking_interpolation.statsbomb import (
+    frames_in_play,
+    load_match,
+    observe,
+    reference_team,
+)
 from football_tracking_interpolation.tracker import predict
 
 MATCHES = ("test.json", "synthetic.json")
@@ -29,76 +35,44 @@ def data_dir(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def old(data_dir, legacy_models):
-    """Run the verbatim processing cell, recording every ``Process`` call."""
-    root = data_dir.parent.parent
-    periods = {}
-
-    def process(direc, period):
-        periods[direc, period] = legacy.Process(direc, period)
-        return periods[direc, period]
-
-    namespace = {**vars(legacy), "os": os, "Process": process}
-    cell = TESTS / "legacy" / "cells" / "statsbomb_08.py"
-    with pytest.MonkeyPatch.context() as patch:
-        patch.chdir(root)
-        patch.setattr(legacy, "results_x", legacy_models[0])
-        patch.setattr(legacy, "results_y", legacy_models[1])
-        exec(compile(cell.read_text(), str(cell), "exec"), namespace)
-    return periods, root / "Outputs"
-
-
-@pytest.fixture(scope="module")
-def new(data_dir, models):
-    periods = {}
-    original_period = pipeline.process_period
-    original_load = pipeline.load_match
-    current = []
-
-    def load(filename, directory):
-        current.append(filename)
-        return original_load(filename, directory)
-
-    def process_period(match, period, *args, **kwargs):
-        periods[current[-1], period] = original_period(match, period, *args, **kwargs)
-        return periods[current[-1], period]
-
-    output = data_dir.parent.parent / "new"
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(pipeline, "load_match", load)
-        patch.setattr(pipeline, "process_period", process_period)
-        pipeline.process_directory(data_dir, output, models)
-    return periods, output
+def reference(legacy_models):
+    """The original module with the v2 fixes applied."""
+    source = Path(legacy.__file__).read_text()
+    module = types.ModuleType("fixed_legacy")
+    exec(fixes.apply(source, fixes.STATSBOMB), vars(module))
+    module.results_x, module.results_y = legacy_models
+    return module
 
 
 @pytest.mark.parametrize("name", MATCHES)
-def test_load_match(name, data_dir):
-    with pytest.MonkeyPatch.context() as patch:
-        patch.chdir(data_dir.parent.parent)
-        frames, events, index = legacy.Load_Data(name)
-    assert tuple(load_match(name, data_dir)) == (frames, events, index)
+def test_load_match(name, data_dir, monkeypatch):
+    monkeypatch.chdir(data_dir.parent.parent)
+    assert tuple(load_match(name, data_dir)) == legacy.Load_Data(name)
+
+
+@pytest.mark.parametrize(
+    ("name", "period"),
+    [("test.json", 1), ("test.json", 2), *(("synthetic.json", p) for p in (1, 2, 3, 4))],
+)
+def test_process_period(name, period, data_dir, models, reference, monkeypatch):
+    monkeypatch.chdir(data_dir.parent.parent)
+    expected = reference.Process(name, period)
+    match = load_match(name, data_dir)
+    team = reference_team(match)
+    times = [observe(match, frame, team).time for frame in frames_in_play(match, period)]
+    order = np.argsort(times, kind="stable")  # the reference returns frames in time order
+    for actual, wanted in zip(process_period(match, period, models), expected, strict=True):
+        np.testing.assert_array_equal(actual[order], wanted, strict=True)
 
 
 @pytest.mark.parametrize("name", MATCHES)
-def test_periods_identical(name, old, new):
-    keys = sorted(key for key in old[0] if key[0] == name)
-    assert keys == sorted(key for key in new[0] if key[0] == name)
-    assert keys
-    for key in keys:
-        for expected, actual in zip(old[0][key], new[0][key], strict=True):
-            np.testing.assert_array_equal(actual, expected, strict=True, err_msg=str(key))
-
-
-def test_synthetic_processes_four_periods(old):
-    assert [p for name, p in sorted(old[0]) if name == "synthetic.json"] == [1, 2, 3, 4]
-    assert len(old[0]["synthetic.json", 1][0]) > 100
-
-
-@pytest.mark.parametrize("name", MATCHES)
-def test_output_byte_identical(name, old, new):
-    expected = (old[1] / name).read_bytes()
-    assert json.loads(expected)
-    assert (new[1] / name).read_bytes() == expected
+def test_output_byte_identical(name, data_dir, models, tmp_path, monkeypatch):
+    """The unmodified original writer agrees, given the same positions."""
+    monkeypatch.chdir(data_dir.parent.parent)
+    Path("Outputs").mkdir(exist_ok=True)
+    legacy.Write(name, *process_match(load_match(name, data_dir), models))
+    path = process_file(name, data_dir, tmp_path, models)
+    assert path.read_bytes() == (Path("Outputs") / name).read_bytes()
 
 
 CORRUPTIONS = {

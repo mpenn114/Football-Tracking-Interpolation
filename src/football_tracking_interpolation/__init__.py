@@ -12,10 +12,9 @@ from .pipeline import (
 )
 from .smoothing import hold_last_position, interpolate_tracks
 from .statsbomb import Match, load_match
-from .tracker import InitialLayout, Observation, Tracks, track
+from .tracker import Observation, Tracks, track
 
 __all__ = [
-    "InitialLayout",
     "Match",
     "Observation",
     "Tracks",

@@ -4,21 +4,22 @@ build-backend = "hatchling.build"
 
 [project]
 name = "football-tracking-interpolation"
-version = "0.1.0"
+version = "2.0.0"
 description = "Estimate the positions of off-camera players in StatsBomb 360 data."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "numpy>=2.1.3",
-    "pandas>=2.2.3",
-    "matplotlib>=3.9.2",
-    "tqdm>=4.67.1",
-    "scipy>=1.15.3",
-    "statsmodels>=0.14.5",
+    "numpy>=1.26",
+    "pandas>=2.2",
+    "matplotlib>=3.8",
+    "tqdm>=4.66",
+    "scipy>=1.13",
+    "statsmodels>=0.14.2",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff", "nbclient", "nbformat", "ipykernel", "joblib>=1.5.2"]
+notebook = ["ipywidgets>=7.7", "ipykernel"]
+dev = ["pytest", "ruff", "nbclient", "nbformat", "ipykernel", "ipywidgets", "joblib>=1.5.2"]
 
 # Every file under the package directory, including data/arma_params.json, goes into the wheel.
 [tool.hatch.build.targets.wheel]

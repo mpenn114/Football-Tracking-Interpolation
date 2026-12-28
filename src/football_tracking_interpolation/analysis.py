@@ -12,8 +12,10 @@ from matplotlib.axes import Axes
 from matplotlib.patches import Circle, Rectangle
 from scipy.optimize import OptimizeResult, linear_sum_assignment, minimize
 
+from .evaluation import FRAMES_PER_STEP
 from .metrica import TrackingData
 
+_TEAM_COLOURS = ("#2a78d6", "#eb6834")
 _WEIGHTS = (0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
 
 
@@ -103,8 +105,12 @@ def plot_error_by_gap(sq: np.ndarray, ax: Axes | None = None) -> Axes:
     stats = error_by_gap(sq)
     gaps = np.arange(len(stats.mean))
     ax.scatter(gaps, stats.mean, s=200, c="b", label="Mean Error")
-    ax.fill_between(gaps, stats.lower_75, stats.upper_75, alpha=0.2, color="k", label="75% CI")
-    ax.fill_between(gaps, stats.lower_95, stats.upper_95, alpha=0.1, color="red", label="95% CI")
+    ax.fill_between(
+        gaps, stats.lower_75, stats.upper_75, alpha=0.2, color="k", label="Middle 75% of errors"
+    )
+    ax.fill_between(
+        gaps, stats.lower_95, stats.upper_95, alpha=0.1, color="red", label="Middle 95% of errors"
+    )
     ax.grid(linestyle="--", alpha=0.4, color="k")
     ax.set(xlabel="Seconds from nearest observation", ylabel="Error (m)")
     ax.legend(loc="upper left")
@@ -123,7 +129,7 @@ def plot_velocity_weights(directory: str | PathLike[str], ax: Axes | None = None
 
 def _draw_pitch(ax: Axes) -> None:
     """Draw markings on a 120 x 80 pitch with y increasing downwards."""
-    style = {"fill": False, "edgecolor": "grey"}
+    style = {"fill": False, "edgecolor": "#c3c2b7", "zorder": 0}
     for corner, width, height in (
         ((0, 0), 120, 80),
         ((0, 0), 60, 80),
@@ -134,7 +140,8 @@ def _draw_pitch(ax: Axes) -> None:
     ):
         ax.add_patch(Rectangle(corner, width, height, **style))
     ax.add_patch(Circle((60, 40), 10, **style))
-    ax.set(xlim=(-2, 122), ylim=(82, -2), xticks=[], yticks=[], aspect="equal")
+    ax.set(xlim=(-3, 123), ylim=(83, -3), aspect="equal")
+    ax.axis("off")
 
 
 def plot_frame(
@@ -142,48 +149,43 @@ def plot_frame(
     visible: np.ndarray,
     index: int,
     data: TrackingData | None = None,
-    times: np.ndarray | None = None,
+    teams: tuple[str, str] = ("Team 1", "Team 2"),
+    title: str | None = None,
     ax: Axes | None = None,
 ) -> Axes:
-    """Plot the estimated positions at one step.
+    """Draw the players at one step: filled if on camera, hollow if estimated.
 
-    Passing ``data`` overlays the true outfield positions; ``times`` (from
-    ``steps_since_visible``) labels each outfielder with its time off camera.
+    Goalkeepers are squares. Passing ``data`` marks the true outfield positions.
     """
-    ax = ax or plt.subplots(figsize=(12, 8))[1]
+    ax = ax or plt.subplots(figsize=(11, 8))[1]
     _draw_pitch(ax)
-    seen = visible[index].astype(bool)
-    points = positions[index]
-    for players, label, colour, faded in (
-        (slice(0, 10), "T1", (1, 0, 0, 1), (1, 0.5, 0.5, 0.7)),
-        (slice(10, 20), "T2", (0, 1, 1, 1), (0.3, 0.7, 0.7, 0.7)),
-        (slice(20, 22), "GK", (0, 0, 0, 1), (0.5, 0.5, 0.5, 1)),
-    ):
-        team, on = points[players], seen[players]
-        ax.scatter(*team[~on].T, s=300, color=faded, label=f"Off-camera ({label})")
-        ax.scatter(*team[on].T, s=300, color=colour, label=f"On-camera ({label})")
-    if times is not None:
-        for player in range(20):
-            ax.text(
-                *points[player],
-                str(int(times[index, player])),
-                ha="center",
-                va="center",
-            )
-    if data is not None:
-        for truth, label, colour in (
-            (data.home, "T1", "red"),
-            (data.away, "T2", "darkcyan"),
-        ):
-            # 25 tracking frames per step.
+    seen = visible[index] == 1
+    for number, (team, colour) in enumerate(zip(teams, _TEAM_COLOURS, strict=True)):
+        outfield = np.arange(10 * number, 10 * number + 10)
+        for slots, marker in ((outfield, "o"), (np.array([20 + number]), "s")):
+            on, off = slots[seen[slots]], slots[~seen[slots]]
+            style = {"marker": marker, "s": 170, "edgecolors": colour, "linewidths": 2.5}
+            ax.scatter(*positions[index, on].T, color=colour, **style)
+            ax.scatter(*positions[index, off].T, facecolors="white", **style)
+        # Drawn off the pitch so that the legend is the same whoever is in view.
+        ax.scatter([], [], color=colour, s=110, label=f"{team}: on camera")
+        ax.scatter(
+            [],
+            [],
+            facecolors="white",
+            edgecolors=colour,
+            linewidths=2.5,
+            s=110,
+            label=f"{team}: estimated",
+        )
+        if data is not None:
+            truth = (data.home, data.away)[number][index * FRAMES_PER_STEP].reshape((10, 2))
             ax.scatter(
-                *truth[index * 25].reshape((10, 2)).T,
-                marker="x",
-                s=100,
-                color=colour,
-                label=f"Truth ({label})",
+                *truth.T, marker="x", s=70, color=colour, linewidths=2, label=f"{team}: actual"
             )
-    ax.legend(loc="center left", bbox_to_anchor=(1, 0.5))
+    if title:
+        ax.set_title(title, loc="left", fontsize=13)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, 0.02), ncols=2, frameon=False)
     return ax
 
 

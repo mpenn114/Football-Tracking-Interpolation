@@ -146,7 +146,7 @@ def write_statsbomb(data_dir, name="synthetic.json", seed=0, **kwargs):
         (path / name).write_text(json.dumps(payload))
 
 
-def write_metrica(directory, seed=1, first_half=2800, second_half=1700, unused=565):
+def write_metrica(directory, seed=1, first_half=2650, second_half=2650, unused=565):
     """Write home and away tracking CSVs with three header rows.
 
     The many empty columns make pandas parse the file in 1024-row chunks, as it

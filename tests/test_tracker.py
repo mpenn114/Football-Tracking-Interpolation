@@ -1,14 +1,11 @@
 import numpy as np
 import pytest
 
-from football_tracking_interpolation import evaluation
-from football_tracking_interpolation.metrica import TrackingData
 from football_tracking_interpolation.tracker import (
-    InitialLayout,
     Observation,
+    initial_sides,
     log_likelihood,
     predict,
-    team_side,
     track,
 )
 
@@ -28,9 +25,17 @@ def test_log_likelihood():
     assert value == pytest.approx(-1 - np.log(4))
 
 
-def test_team_side_ignores_last_player():
-    assert team_side(np.array([[50.0, 0], [60.0, 0], [119.0, 0]])) == "low"
-    assert team_side(np.array([[61.0, 0], [63.0, 0], [0.0, 0]])) == "high"
+def view(team, opponents, keeper=NONE):
+    return Observation(team, keeper, opponents, NONE, NONE, 0.0)
+
+
+def test_initial_sides():
+    low, high = np.array([[30.0, 0], [40.0, 0]]), np.array([[70.0, 0], [90.0, 0]])
+    assert initial_sides(view(low, high)) == ("low", "high")
+    assert initial_sides(view(high, low)) == ("high", "low")
+    assert initial_sides(view(NONE, high)) == ("low", "high")
+    assert initial_sides(view(high, NONE)) == ("high", "low")
+    assert initial_sides(view(NONE, NONE)) == ("low", "high")
 
 
 def history():
@@ -71,69 +76,39 @@ def test_predict_only_mutates_last_hundred_rows():
     assert np.all(last_seen[30:130, :20] == 0)
 
 
-def first_frame(opponents, layout=None, keeper=NONE):
-    team = np.array([[80.0, 10.0], [90.0, 20.0], [10.0, 30.0]])
-    observation = Observation(team, keeper, opponents, NONE, np.zeros((0, 2)), 0.0)
-    return track([observation], np.zeros((1, 2)), FAILING, layout or InitialLayout())
+TEAM = np.array([[80.0, 10.0], [90.0, 20.0], [70.0, 30.0]])
+OPPONENTS = np.array([[20.0, 10.0], [30.0, 20.0]])
 
 
-OPPONENTS = np.array([[20.0, 10.0], [30.0, 20.0], [40.0, 30.0]])
-
-
-def test_default_layout():
-    tracks = first_frame(OPPONENTS)
-    positions, ys = tracks.positions[0], np.linspace(0, 80, 10)
-    np.testing.assert_array_equal(positions[3:10], np.c_[np.full(7, 90), ys[2:9]])
-    np.testing.assert_array_equal(positions[13:20], np.c_[np.full(7, 30), ys[2:9]])
+def test_first_frame():
+    tracks = track([view(TEAM, OPPONENTS)], np.zeros((1, 2)), FAILING)
+    positions = tracks.positions[0]
+    np.testing.assert_array_equal(positions[:3], TEAM)
+    np.testing.assert_array_equal(positions[3:10], np.c_[np.full(7, 90), np.arange(10, 80, 10)])
+    np.testing.assert_array_equal(positions[10:12], OPPONENTS)
+    np.testing.assert_array_equal(positions[12:20, 0], 30)
+    np.testing.assert_allclose(positions[12:20, 1], np.arange(1, 9) * 80 / 9)
     np.testing.assert_array_equal(positions[20:], [[110, 40], [10, 40]])
     np.testing.assert_array_equal(tracks.last_seen[0, :4], [0, 0, 0, -10])
-    np.testing.assert_array_equal(tracks.visible[0, :4], [1, 1, 1, 0])
+    np.testing.assert_array_equal(tracks.visible[0].nonzero()[0], [0, 1, 2, 10, 11])
 
 
-def test_metrica_layouts():
-    first_half = first_frame(OPPONENTS, InitialLayout(True, False, True))
-    second_half = first_frame(OPPONENTS, InitialLayout(True, True, True))
-    ys = np.linspace(0, 80, 10)
-    np.testing.assert_array_equal(first_half.positions[0, 2:10, 0], 90)
-    np.testing.assert_array_equal(first_half.positions[0, 2:10, 1], ys[1:9])
-    np.testing.assert_array_equal(second_half.positions[0, 2:10, 0], 30)
-    np.testing.assert_array_equal(second_half.positions[0, 12:20, 0], 90)
-    for tracks in (first_half, second_half):
-        np.testing.assert_array_equal(tracks.positions[0, 20:], [[10, 40], [110, 40]])
-        # the overwritten player is still flagged as visible
-        assert tracks.visible[0, 2] == 1
-        assert tracks.last_seen[0, 2] == -10
+def test_first_frame_known_sides():
+    tracks = track([view(TEAM, NONE)], np.zeros((1, 2)), FAILING, sides=("low", "high"))
+    np.testing.assert_array_equal(tracks.positions[0, 3:10, 0], 30)
+    np.testing.assert_array_equal(tracks.positions[0, 10:20, 0], 90)
+    np.testing.assert_array_equal(tracks.positions[0, 20:], [[10, 40], [110, 40]])
 
 
-def test_no_opponents_reuses_reference_count():
-    tracks = first_frame(NONE)
-    np.testing.assert_array_equal(tracks.positions[0, 13:20, 1], np.linspace(0, 80, 10)[2:9])
-    assert np.all(tracks.visible[0, 10:20] == 0)
-
-
-def test_visible_keeper():
-    tracks = first_frame(OPPONENTS, keeper=np.array([[5.0, 41.0]]))
+def test_first_frame_visible_keeper():
+    keeper = np.array([[5.0, 41.0]])
+    tracks = track([view(TEAM, OPPONENTS, keeper)], np.zeros((1, 2)), FAILING)
     np.testing.assert_array_equal(tracks.positions[0, 20], [5, 41])
     assert tracks.visible[0, 20] == 1
+    assert tracks.last_seen[0, 20] == 0
 
 
-def test_empty_reference_team():
-    observation = Observation(NONE, NONE, OPPONENTS, NONE, NONE, 0.0)
-    with pytest.raises(ValueError):
-        track([observation], np.zeros((1, 2)), FAILING)
-
-
-@pytest.mark.parametrize(("half", "minimum"), ((1, 0), (2, 3)))
-def test_track_half_settings(half, minimum, monkeypatch):
-    captured = {}
-
-    def fake_track(observations, ball, models, **kwargs):
-        captured.update(kwargs)
-        return track(observations[:1], ball, models, kwargs["layout"])
-
-    monkeypatch.setattr(evaluation, "track", fake_track)
-    outfield = np.tile([50.0, 40.0], (100, 10))
-    data = TrackingData(outfield, outfield[:, :2], outfield, outfield[:, :2], outfield[:, :2])
-    evaluation.track_half(data, half, FAILING)
-    assert captured["min_unique_ball_values"] == minimum
-    assert captured["layout"] == InitialLayout(True, half == 2, True)
+def test_first_frame_with_too_many_players():
+    crowd = np.tile([[40.0, 40.0]], (12, 1))
+    tracks = track([view(crowd, OPPONENTS)], np.zeros((1, 2)), FAILING)
+    np.testing.assert_array_equal(tracks.positions[0, 10:12], OPPONENTS)

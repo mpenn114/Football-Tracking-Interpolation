@@ -13,10 +13,9 @@ from scipy.optimize import linear_sum_assignment
 
 from .metrica import TrackingData, camera_view
 from .smoothing import hold_last_position, interpolate_tracks
-from .tracker import InitialLayout, Tracks, track
+from .tracker import Tracks, track
 
 FRAMES_PER_STEP = 25
-_MAX_STEPS = 15000
 # Steps left unscored at the start and end of a half.
 _MARGIN = 30
 _WEIGHTS = (0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
@@ -33,32 +32,17 @@ class ErrorSummary:
     mae: float  # metres
 
 
-def track_half(data: TrackingData, half: int, models, progress: bool = False) -> Tracks:
+def track_data(data: TrackingData, models, progress: bool = False) -> Tracks:
     """Run the tracker on one half, sampled every ``FRAMES_PER_STEP`` frames."""
-    steps = min(_MAX_STEPS, int(np.around(len(data.home) / FRAMES_PER_STEP)) - 2)
+    steps = int(np.around(len(data.home) / FRAMES_PER_STEP)) - 2
     observations = [
         camera_view(data, FRAMES_PER_STEP * step, step * FRAMES_PER_STEP / 25)
         for step in range(steps)
     ]
-    # The filter runs over the zero-padded buffer and across both axes (which
-    # mixes x with y); the published results depend on both.
-    ball = np.zeros((_MAX_STEPS, 2))
-    for step, observation in enumerate(observations):
-        ball[step] = observation.ball
-    ball = gaussian_filter(ball, sigma=4)[:steps]
+    ball = np.array([observation.ball for observation in observations])
+    ball = gaussian_filter(ball, sigma=(4, 0))  # along time only
 
-    tracks = track(
-        observations,
-        ball,
-        models,
-        layout=InitialLayout(
-            overwrite_last_seen_player=True,
-            fixed_sides=half == 2,
-            fixed_keepers=True,
-        ),
-        min_unique_ball_values=3 if half == 2 else 0,
-        progress=progress,
-    )
+    tracks = track(observations, ball, models, progress=progress)
     # The last step is tracked (it updates earlier ``last_seen`` rows) but dropped.
     return Tracks(
         positions=tracks.positions[:-1],
@@ -117,9 +101,20 @@ def evaluate_half(
     0.6), ``no_velocity``, ``static`` or ``mu_{weight}``. The returned
     dictionary is keyed by file name without the extension.
     """
+    tracks = track_data(data, models, progress=progress)
+    return evaluate_tracks(tracks, data, half, output_dir, weights)
+
+
+def evaluate_tracks(
+    tracks: Tracks,
+    data: TrackingData,
+    half: int,
+    output_dir: str | PathLike[str],
+    weights: Sequence[float] = _WEIGHTS,
+) -> dict[str, ErrorSummary]:
+    """Score existing tracks of one half; see :func:`evaluate_half`."""
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)
-    tracks = track_half(data, half, models, progress=progress)
     summaries: dict[str, ErrorSummary] = {}
 
     def save(errors: np.ndarray, *names: str) -> None:
@@ -132,18 +127,15 @@ def evaluate_half(
     for weight in weights:
         variants.setdefault(weight, []).append(f"_mu_{weight}")
 
-    for weight, suffixes in variants.items():
-        positions = interpolate_tracks(tracks, velocity_weight=weight)
+    tracked = [
+        (suffixes, interpolate_tracks(tracks, velocity_weight=weight))
+        for weight, suffixes in variants.items()
+    ]
+    tracked.append((["_static"], hold_last_position(tracks)))
+    for suffixes, positions in tracked:
         for phase, out_of_phase in (("", False), ("_O", True)):
             save(
                 matched_squared_errors(positions, data, out_of_phase),
                 *(f"{half}H{phase}{suffix}" for suffix in suffixes),
             )
-
-    # The published ``_O_static`` figures are in-phase errors.
-    save(
-        matched_squared_errors(hold_last_position(tracks), data),
-        f"{half}H_static",
-        f"{half}H_O_static",
-    )
     return summaries
